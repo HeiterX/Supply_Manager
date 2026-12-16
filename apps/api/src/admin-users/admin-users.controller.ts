@@ -53,6 +53,14 @@ export class AdminUsersController {
     );
   }
 
+  @Patch(':id/unblock')
+  unblock(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return this.adminUsersService.unblock(id, request.authUser.id);
+  }
+
   @Patch(':id/role')
   changeRole(
     @Param('id', ParseUUIDPipe) id: string,

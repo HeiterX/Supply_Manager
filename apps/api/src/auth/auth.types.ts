@@ -17,8 +17,7 @@ export type AuthUser = {
 
 export type JwtPayload = {
   sub: string;
-  username: string;
-  role: AuthUser['role'];
+  sid: string;
 };
 
 export type AuthenticatedRequest = Request & {

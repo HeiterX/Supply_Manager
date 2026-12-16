@@ -1,13 +1,15 @@
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { PrismaPg } from '@prisma/adapter-pg';
 
-import { PrismaClient } from '../generated/prisma/client.js';
+import { Prisma, PrismaClient } from '../generated/prisma/client.js';
 
 @Injectable()
 export class PrismaService
   extends PrismaClient
   implements OnModuleInit, OnModuleDestroy
 {
+  private readonly schema: string;
+
   constructor() {
     const connectionString = process.env.DATABASE_URL;
 
@@ -31,6 +33,12 @@ export class PrismaService
     );
 
     super({ adapter });
+    this.schema = schema;
+  }
+
+  // The driver adapter does not apply its schema setting to raw SQL.
+  authTable(table: 'User' | 'AuthSession' | 'AuthLoginWindow') {
+    return Prisma.raw('"' + this.schema.replaceAll('"', '""') + '"."' + table + '"');
   }
 
   async onModuleInit() {

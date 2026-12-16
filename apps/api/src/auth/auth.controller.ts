@@ -26,6 +26,7 @@ import type { AuthenticatedRequest } from './auth.types.js';
 import { LoginDto } from './dto/login.dto.js';
 import { RegisterDto } from './dto/register.dto.js';
 import { JwtAuthGuard } from './jwt-auth.guard.js';
+import { LoginThrottledException, LoginThrottleService } from './login-throttle.service.js';
 
 function cookieOptions() {
   return {
@@ -40,6 +41,7 @@ function cookieOptions() {
 export class AuthController {
   constructor(
     private readonly authService: AuthService,
+    private readonly loginThrottle: LoginThrottleService,
   ) {}
 
   // Регистрация нового сотрудника
@@ -53,8 +55,19 @@ export class AuthController {
   @HttpCode(200)
   async login(
     @Body() dto: LoginDto,
+    @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ) {
+    try {
+      // Express resolves request.ip using the explicit trusted proxy CIDRs, if configured.
+      const source = request.ip ?? request.socket.remoteAddress ?? 'unknown';
+      await this.loginThrottle.reserve(dto.username.trim().toLowerCase(), source.replace(/^::ffff:/i, ''));
+    } catch (error) {
+      if (error instanceof LoginThrottledException) {
+        response.setHeader('Retry-After', String(error.retryAfter));
+      }
+      throw error;
+    }
     const result = await this.authService.login(dto);
 
     response.cookie(
@@ -108,9 +121,12 @@ export class AuthController {
   // Выход из системы
   @Post('logout')
   @HttpCode(204)
-  logout(
+  async logout(
+    @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ) {
+    const token: unknown = request.cookies?.[AUTH_COOKIE_NAME];
+    if (typeof token === 'string') await this.authService.logout(token);
     response.clearCookie(
       AUTH_COOKIE_NAME,
       cookieOptions(),
