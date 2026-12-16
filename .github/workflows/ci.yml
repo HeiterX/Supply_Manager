@@ -82,6 +82,8 @@ jobs:
         run: npx prisma generate
       - name: API lint
         run: npm run lint
+      - name: API typecheck (including test sources)
+        run: npm run typecheck
       - name: API build
         run: npm run build
       - name: API unit tests
