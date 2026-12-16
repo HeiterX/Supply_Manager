@@ -128,6 +128,7 @@ jobs:
           done
           npm --prefix apps/web run test:e2e
           npm --prefix apps/web run test:browser
+          CORE16_SYNTHETIC_SMOKE=1 node scripts/core16-smoke.mjs
 
   web:
     name: Web — lint, build, unit and Chromium
