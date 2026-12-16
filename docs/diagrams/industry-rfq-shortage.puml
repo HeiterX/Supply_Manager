@@ -1,0 +1,60 @@
+@startuml
+title Supply Manager — проект Marine, Issue #62
+skinparam componentStyle rectangle
+skinparam shadowing false
+left to right direction
+
+actor "Снабженец" as Buyer
+actor "Технический согласующий" as Engineer
+actor "Поставщик" as SupplierActor
+
+rectangle "Текущий Next.js Workspace" as Web {
+  component "Мастер XLSX и карточка ведомости\n(новые)" as ImportUI
+  component "Task / OfferComparison / WorkNextAction\n+ RFQ и технический экран" as TaskUI
+}
+
+package "NestJS · API /api/v1" {
+  component "JWT cookie · RBAC · CSRF\n+ область ремонта и назначение" as Auth
+  package "Marine · проект" {
+    component "Импорт XLSX и ведомости\nVessel → RepairOrder → ShortageStatement → ShortageItem" as Import
+    component "RFQ → RFQItem и адресаты\nснимок отправки и журнал" as RFQ
+    component "Техническое рассмотрение\nTechnicalAlternative" as Review
+  }
+  package "Core · существующий" {
+    component "TasksModule\nTask / TaskItem / CatalogItem / Supplier\nSupplierOffer / SupplierOfferItem и версии" as Core
+    component "CORE-07/08\nзаказы, оплаты, исполнение" as Orders
+    component "CORE-09\nNextAction, история, уведомления" as Actions
+  }
+  component "Prisma" as Prisma
+}
+database "PostgreSQL\nCore + данные Marine" as DB
+
+Buyer --> ImportUI
+Buyer --> TaskUI
+Engineer --> TaskUI : параметры и решение
+Buyer <..> SupplierActor : ручная переписка вне системы
+
+ImportUI --> Auth
+TaskUI --> Auth
+Auth --> Import
+Auth --> RFQ
+Auth --> Review
+Auth --> Core
+Auth --> Actions
+
+Import --> Core : проверенные ShortageItem → TaskItem
+RFQ --> Core : ответ → версия SupplierOffer
+RFQ --> Review : RFQItem + строка версии КП
+RFQ ..> Actions : рекомендация пользователю\nи признак ожидания
+Core --> Review : допуск строк при выборе
+Orders --> Review : допуск при записи заказа
+
+Import --> Prisma
+RFQ --> Prisma
+Review --> Prisma
+Core --> Prisma
+Orders --> Prisma
+Actions --> Prisma
+Prisma --> DB : общие транзакции
+
+@enduml
