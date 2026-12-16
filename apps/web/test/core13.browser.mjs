@@ -35,6 +35,8 @@ async function setup(browser, role = 'PROCUREMENT') {
   const failures = [];
   const calls = { list: [], orders: [], public: [], uploads: [], registrations: [], accepts: 0, photos: 0, photoStatus: 403,
     listStatus: 200, requestStatus: 200, taskStatus: 200, nextActionStatus: 200, deletions: 0 };
+  calls.actions = [];
+  calls.notifications = [];
   page.on('pageerror', (error) => failures.push(error.message));
   let orders = [];
   await page.route('**/api/v1/**', async (route) => {
@@ -49,6 +51,17 @@ async function setup(browser, role = 'PROCUREMENT') {
     if (method === 'OPTIONS') return route.fulfill({ headers, status: 204 });
     if (path === '/auth/csrf') return respond({ csrfToken: 'a'.repeat(64) });
     if (path === '/auth/me') return respond({ ...user, role });
+    if (path === '/next-actions') {
+      const scope = url.searchParams.get('scope');
+      calls.actions.push(scope);
+      if (scope === 'all' && role !== 'ADMIN') return respond({}, 403);
+      return respond({ items: [], total: 0, page: 1, pageSize: 20,
+        counts: { all: 0, today: 0, overdue: 0, waiting_supplier: 0 }, timeZone: 'Europe/Moscow' });
+    }
+    if (path === '/notifications') {
+      calls.notifications.push(url.searchParams.get('filter'));
+      return respond({ items: [], total: 0, unreadCount: 0, page: 1, pageSize: 20 });
+    }
     if (path === '/admin/users') return respond([{ ...user, role, status: 'ACTIVE', createdAt: date }]);
     if (path === '/auth/register') {
       calls.registrations.push(route.request().postDataJSON());
@@ -146,6 +159,55 @@ test('CORE-13 working screens on the production Next.js build', { timeout: 10500
       await admin.page.getByRole('button', { name: /Уведомления/ }).waitFor();
       assert.equal(admin.failures.length, 0, admin.failures.join('; '));
     } finally {
+      await admin.context.close();
+    }
+  });
+
+  await suite.test('CORE-09 rejects employee deep links without mounting private action or notification views', async () => {
+    const employee = await setup(browser, 'EMPLOYEE');
+    try {
+      await employee.page.setViewportSize({ width: 390, height: 844 });
+      for (const path of ['/actions?scope=all', '/notifications']) {
+        await goto(employee.page, path);
+        await employee.page.getByRole('heading', { name: 'Недостаточно прав' }).waitFor();
+        assert.equal(await employee.page.getByRole('link', { name: 'На главную' }).getAttribute('href'), '/dashboard');
+        await noOverflow(employee.page);
+      }
+      assert.deepEqual(employee.calls.actions, []);
+      assert.deepEqual(employee.calls.notifications, []);
+      assert.deepEqual(employee.failures, []);
+    } finally {
+      await employee.context.close();
+    }
+  });
+
+  await suite.test('CORE-09 uses personal scope for procurement deep links and retains all scope for admin', async () => {
+    const buyer = await setup(browser, 'PROCUREMENT');
+    const admin = await setup(browser, 'ADMIN');
+    try {
+      await goto(buyer.page, '/actions?scope=all');
+      await buyer.page.getByRole('heading', { name: 'Мои действия' }).waitFor();
+      const buyerScope = label(buyer.page, 'Область действий');
+      assert.equal(await buyerScope.inputValue(), 'mine');
+      assert.equal(await buyerScope.locator('option[value="all"]').count(), 0);
+      await buyer.page.getByText('Сроки и фильтры: Europe/Moscow.', { exact: false }).waitFor();
+      assert.deepEqual(buyer.calls.actions, ['mine']);
+      await goto(buyer.page, '/notifications');
+      await buyer.page.getByRole('heading', { name: 'Уведомления' }).waitFor();
+      await text(buyer.page, 'Новых уведомлений нет');
+      assert.ok(buyer.calls.notifications.includes('all'));
+
+      await goto(admin.page, '/actions?scope=all');
+      await admin.page.getByRole('heading', { name: 'Мои действия' }).waitFor();
+      const adminScope = label(admin.page, 'Область действий');
+      assert.equal(await adminScope.inputValue(), 'all');
+      assert.equal(await adminScope.locator('option[value="all"]').count(), 1);
+      await admin.page.getByText('Сроки и фильтры: Europe/Moscow.', { exact: false }).waitFor();
+      assert.deepEqual(admin.calls.actions, ['all']);
+      assert.deepEqual(buyer.failures, []);
+      assert.deepEqual(admin.failures, []);
+    } finally {
+      await buyer.context.close();
       await admin.context.close();
     }
   });

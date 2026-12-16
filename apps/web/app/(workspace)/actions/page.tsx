@@ -3,6 +3,7 @@ import { Suspense, useCallback, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import PageLayout from '@/app/components/PageLayout';
+import { useSession } from '@/app/components/AuthGate';
 import { ActionCard } from '@/app/components/core09/ActionCard';
 import { controlClass, NotConnected, ResourceError, Skeleton } from '@/app/components/core09/ResourceState';
 import { core09Request, loadActions, formatActionDate, uniqueById, pageFromQuery, type ActionFilter, type ActionScope } from '@/lib/core09-api';
@@ -19,13 +20,16 @@ function LegacyActions() {
   return <section className="mt-6"><h2 className="mb-3 text-lg font-semibold">Действия по доступным закупкам</h2><p className="mb-4 text-sm text-slate-500">Текущие данные закупок. Персональное назначение, срок действия и срочность сервером ещё не предоставляются.</p><div className="grid gap-4 xl:grid-cols-2">{items.map(item => <article key={item.id} className="rounded-2xl border border-slate-200 bg-white p-5"><p className="text-xs text-slate-500">Закупка №{item.number} · {item.title}</p><h3 className="mt-2 font-semibold">{item.nextAction}</h3><p className="my-3 text-sm text-slate-500">Напоминание: {formatActionDate(item.reminderAt)}</p><Link className="text-sm font-semibold text-blue-700" href={`/tasks/${encodeURIComponent(item.id)}`}>Открыть закупку →</Link></article>)}</div>{!items.length && <p className="rounded-2xl bg-white p-8 text-center text-slate-500">В доступных закупках нет заданных действий.</p>}</section>;
 }
 function ActionsContent() {
+  const { user } = useSession();
+  const isAdmin = user.role === 'ADMIN';
   const params = useSearchParams();
   const router = useRouter();
   const filter = filters.some(([value]) => value === params.get('filter')) ? params.get('filter') as ActionFilter : 'all';
   const query = params.get('q') ?? '';
   const page = pageFromQuery(params.get('page'));
   const [revision, setRevision] = useState(0);
-  const scope = (['mine','all','unassigned'].includes(params.get('scope') ?? '') ? params.get('scope') : 'mine') as ActionScope;
+  const requestedScope = params.get('scope');
+  const scope: ActionScope = requestedScope === 'unassigned' ? 'unassigned' : requestedScope === 'all' && isAdmin ? 'all' : 'mine';
   const loader = useCallback((signal: AbortSignal) => loadActions(filter, query, page, signal, scope), [filter, query, page, scope]);
   const state = useCore09Resource(`actions:${scope}:${filter}:${query}:${page}:${revision}`, loader);
   function navigate(value: ActionFilter, q = query, targetPage = 1) {
@@ -39,7 +43,7 @@ function ActionsContent() {
         router.push('/actions?' + new URLSearchParams({ scope: event.target.value, filter: 'all', q: '', page: '1' }))}>
         <option value="mine">Мои</option>
         <option value="unassigned">Без ответственного</option>
-        <option value="all">Все (администратор)</option>
+        {isAdmin && <option value="all">Все (администратор)</option>}
       </select>
     </div>
     <div className="mb-6 grid grid-cols-2 gap-3 xl:grid-cols-4">{filters.map(([value, label]) => <button key={value} disabled={state.status === 'unavailable'} onClick={() => navigate(value)} aria-pressed={filter === value} className={`rounded-2xl border p-4 text-left shadow-sm disabled:opacity-60 ${value === filter ? 'border-blue-400 bg-blue-50' : 'border-slate-200 bg-white'}`}><span className="text-sm text-slate-600">{label}</span><span className={`mt-2 block text-2xl font-semibold ${value === 'overdue' ? 'text-rose-700' : 'text-slate-950'}`}>{state.status === 'ready' ? state.data?.counts[value] ?? '—' : '—'}</span></button>)}</div>
