@@ -156,7 +156,9 @@ export class NextActionsService implements OnModuleInit, OnModuleDestroy {
         where, include: viewInclude, orderBy: [{ dueAt: { sort: 'asc', nulls: 'last' } }, { createdAt: 'asc' }],
         skip: (page - 1) * limit, take: limit,
       }),
-    ]);
+      // Keep the page, counts and related task reads on the same snapshot.
+      // A task can be removed between Prisma's separate reads at READ COMMITTED.
+    ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
     return { items: items.map(item => this.toView(item as ActionRow, user, now)),
       counts: { all, today: todayCount, overdue: overdueCount, waiting_supplier: waitingCount },
       total, page, pageSize: limit, timeZone: TIME_ZONE };
