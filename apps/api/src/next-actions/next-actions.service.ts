@@ -103,8 +103,8 @@ export class NextActionsService implements OnModuleInit, OnModuleDestroy {
         && isEditable(row, user) ? ['UPDATE', 'COMPLETE'] : [],
     };
   }
-  private async activeOwner(id: string) {
-    const user = await this.prisma.user.findUnique({ where: { id }, select: { id: true, status: true, role: true } });
+  private async activeOwner(tx: Prisma.TransactionClient, id: string) {
+    const user = await tx.user.findUnique({ where: { id }, select: { id: true, status: true, role: true } });
     if (!user || user.status !== 'ACTIVE' || !['ADMIN','PROCUREMENT'].includes(user.role))
       throw new BadRequestException('Ответственный должен быть активным снабженцем или администратором');
   }
@@ -153,7 +153,7 @@ export class NextActionsService implements OnModuleInit, OnModuleDestroy {
       this.prisma.nextAction.count({ where: { AND: [base, waitingSupplier] } }),
       this.prisma.nextAction.count({ where }),
       this.prisma.nextAction.findMany({
-        where, include: viewInclude, orderBy: [{ dueAt: { sort: 'asc', nulls: 'last' } }, { createdAt: 'asc' }],
+        where, include: viewInclude, orderBy: [{ dueAt: { sort: 'asc', nulls: 'last' } }, { createdAt: 'asc' }, { id: 'asc' }],
         skip: (page - 1) * limit, take: limit,
       }),
       // Keep the page, counts and related task reads on the same snapshot.
@@ -187,15 +187,16 @@ export class NextActionsService implements OnModuleInit, OnModuleDestroy {
     });
     return { items: items.map(({ actor, id, type, createdAt, comment }) => ({ id, type, createdAt, comment, actor })) };
   }
-  private async prepare(input: ActionInputDto, current: NextAction | null, actor: AuthUser): Promise<Normalized> {
+  private async prepare(tx: Prisma.TransactionClient, input: ActionInputDto, current: NextAction | null, actor: AuthUser): Promise<Normalized> {
     const title = input.title !== undefined ? input.title.trim() : current?.title;
     if (!title || title.length > 500) throw new BadRequestException('Укажите следующее действие (1–500 символов)');
-    const assigneeId = input.assigneeId === undefined ? (current?.assigneeId ?? actor.id) : input.assigneeId;
+    const assigneeId = input.assigneeId !== undefined ? input.assigneeId
+      : current && actor.role === 'ADMIN' ? current.assigneeId : (current?.assigneeId ?? actor.id);
     if (assigneeId) {
       if (actor.role !== 'ADMIN' && assigneeId !== actor.id) throw new ForbiddenException('Нельзя назначить другого сотрудника');
       if (current?.assigneeId && actor.role !== 'ADMIN' && assigneeId !== current.assigneeId)
         throw new ForbiddenException('Переназначение доступно администратору');
-      await this.activeOwner(assigneeId);
+      await this.activeOwner(tx, assigneeId);
     } else if (actor.role !== 'ADMIN') throw new ForbiddenException('Снять ответственного может только администратор');
     const dueAt = parseDate(input.dueAt, current?.dueAt ?? null);
     const reminderAt = parseDate(input.reminderAt, current?.reminderAt ?? null);
@@ -227,7 +228,7 @@ export class NextActionsService implements OnModuleInit, OnModuleDestroy {
       if (['CLOSED','CANCELLED'].includes(task.status)) throw new ConflictException('Закупка завершена');
       if (await tx.nextAction.count({ where: { taskId, status: 'ACTIVE' } }))
         throw new ConflictException('Сначала завершите текущее действие');
-      const data = await this.prepare(dto, null, user);
+      const data = await this.prepare(tx, dto, null, user);
       const action = await tx.nextAction.create({
         data: { ...data, taskId, history: { create: { type: 'CREATED', actorId: user.id } } }, include: viewInclude,
       });
@@ -254,7 +255,7 @@ export class NextActionsService implements OnModuleInit, OnModuleDestroy {
       }
       if (row.version !== expected || row.status !== 'ACTIVE' || ['CLOSED','CANCELLED'].includes(row.task.status))
         throw new ConflictException('Действие изменено или закупка закрыта. Обновите данные');
-      const normalized = complete ? null : await this.prepare(dto, row, user);
+      const normalized = complete ? null : await this.prepare(tx, dto, row, user);
       const updateData = complete ? { status: 'COMPLETED', version: { increment: 1 } }
         : { ...normalized!, version: { increment: 1 } };
       const updated = await tx.nextAction.update({ where: { id }, data: updateData, include: viewInclude });
@@ -293,11 +294,11 @@ export class NextActionsService implements OnModuleInit, OnModuleDestroy {
     const [items, total, unreadCount] = await this.prisma.$transaction([
       this.prisma.nextActionNotification.findMany({
         where, include: { action: { include: { task: { select: { id: true, number: true, title: true } } } } },
-        orderBy: { createdAt: 'desc' }, skip: (page - 1) * limit, take: limit,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], skip: (page - 1) * limit, take: limit,
       }),
       this.prisma.nextActionNotification.count({ where }),
       this.prisma.nextActionNotification.count({ where: { userId: user.id, action: { assigneeId: user.id }, readAt: null } }),
-    ]);
+    ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
     return {
       items: items.map(item => ({ id: item.id, type: item.type, title: item.title,
         message: item.message, task: item.action.task, readAt: item.readAt, createdAt: item.createdAt })),
@@ -318,11 +319,13 @@ export class NextActionsService implements OnModuleInit, OnModuleDestroy {
   async dispatchDue(now = new Date()) {
     const overdueReceiptKind = 'ACTION_OVERDUE:' + day(now);
     const actionTable = Prisma.raw('"' + sqlSchema() + '"."NextAction"');
+    const userTable = Prisma.raw('"' + sqlSchema() + '"."User"');
     const taskTable = Prisma.raw('"' + sqlSchema() + '"."Task"');
     const receiptTable = Prisma.raw('"' + sqlSchema() + '"."NextActionScheduleReceipt"');
     const ids = await this.prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
       SELECT a."id" FROM ${actionTable} a JOIN ${taskTable} t ON t."id"=a."taskId"
-      WHERE a."status"='ACTIVE' AND a."assigneeId" IS NOT NULL
+      JOIN ${userTable} u ON u."id"=a."assigneeId"
+      WHERE a."status"='ACTIVE' AND u."status"='ACTIVE' AND u."role" IN ('ADMIN', 'PROCUREMENT')
         AND t."status" NOT IN ('CLOSED','CANCELLED')
         AND (
           (a."reminderAt" <= ${now} AND NOT EXISTS
@@ -331,13 +334,13 @@ export class NextActionsService implements OnModuleInit, OnModuleDestroy {
           OR (a."dueAt" < ${now} AND NOT EXISTS
             (SELECT 1 FROM ${receiptTable} r
              WHERE r."actionId"=a."id" AND r."version"=a."version" AND r."kind"=${overdueReceiptKind}))
-        ) ORDER BY COALESCE(a."reminderAt",a."dueAt") ASC LIMIT 50
+        ) ORDER BY COALESCE(a."reminderAt",a."dueAt") ASC, a."id" ASC LIMIT 50
     `);
     for (const { id } of ids) {
       if (this.stopping) break;
       await this.prisma.$transaction(async tx => {
         await actionSearchPath(tx);
-      await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "NextAction" WHERE "id" = ${id} FOR UPDATE`);
+        await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "NextAction" WHERE "id" = ${id} FOR UPDATE`);
         const action = await tx.nextAction.findUnique({ where: { id }, include: viewInclude });
         if (!action || action.status !== 'ACTIVE' || !action.assigneeId ||
           ['CLOSED','CANCELLED'].includes(action.task.status)) return;

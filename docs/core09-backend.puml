@@ -30,7 +30,7 @@ C --> S
 S --> A
 S --> H
 S --> M
-Scheduler --> S
+Scheduler --> S : активные ADMIN/PROCUREMENT\nдо ограничения партии
 S --> R
 S --> N
 S --> Outbox
@@ -38,6 +38,7 @@ UI --> N : через /notifications API
 note right of S
   Проверка RBAC и владельца,
   optimistic version + idempotency key,
-  действие отдельно от Task.deadline
+  действие отдельно от Task.deadline,
+  счётчики и списки из одного снимка БД
 end note
 @enduml
