@@ -38,7 +38,9 @@ try {
   const cookie = login.headers.getSetCookie().map((entry) => entry.split(';', 1)[0]).join('; ');
   assert(cookie, 'Login must set a session cookie');
   await login.arrayBuffer();
-  const search = 'discovery/search?' + new URLSearchParams({ q: fixture.marker });
+  // The shared marker matches 27 tasks with the same timestamp; their IDs
+  // can put the target off page one. Search for the unique full title.
+  const search = 'discovery/search?' + new URLSearchParams({ q: fixture.task.title });
   async function measure() {
     const start = performance.now();
     const response = await call(search, { headers: { Cookie: cookie } });
