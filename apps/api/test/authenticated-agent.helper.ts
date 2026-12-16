@@ -35,23 +35,29 @@ export async function createAuthenticatedAgent(
     data: { status: 'ACTIVE', role },
   });
 
-  await client
-    .post('/api/v1/auth/login')
-    .send({ username, password })
-    .expect(200);
+  let token = '';
 
-  const csrfResponse = await client
-    .get('/api/v1/auth/csrf')
-    .expect(200);
+  async function signInAgain() {
+    await client
+      .post('/api/v1/auth/login')
+      .send({ username, password })
+      .expect(200);
 
-  const token: unknown = csrfResponse.body.csrfToken;
+    const csrfResponse = await client
+      .get('/api/v1/auth/csrf')
+      .expect(200);
 
-  if (
-    typeof token !== 'string' ||
-    !/^[a-f0-9]{64}$/.test(token)
-  ) {
-    throw new Error('Некорректный тестовый CSRF-токен');
+    const value: unknown = csrfResponse.body.csrfToken;
+
+    if (
+      typeof value !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(value)
+    ) {
+      throw new Error('Некорректный тестовый CSRF-токен');
+    }
+    token = value;
   }
+  await signInAgain();
 
   const protectedMethods = new Set([
     'post',
@@ -91,6 +97,7 @@ export async function createAuthenticatedAgent(
   return {
     client: protectedClient,
     userId,
-    csrfToken: token,
+    get csrfToken() { return token; },
+    signInAgain,
   };
 }

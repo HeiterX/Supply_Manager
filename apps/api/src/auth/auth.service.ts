@@ -7,6 +7,7 @@ import {
 import { JwtService } from '@nestjs/jwt';
 import {
   randomBytes,
+  randomUUID,
   scrypt as scryptCallback,
   timingSafeEqual,
 } from 'node:crypto';
@@ -20,6 +21,7 @@ import { RegisterDto } from './dto/register.dto.js';
 
 const scrypt = promisify(scryptCallback);
 const PASSWORD_KEY_LENGTH = 64;
+const DUMMY_PASSWORD_HASH = 'scrypt$core03-placeholder$' + '0'.repeat(PASSWORD_KEY_LENGTH * 2);
 
 const safeUserSelect = {
   id: true,
@@ -98,7 +100,8 @@ export class AuthService {
       where: { username },
     });
 
-    if (!user || !(await this.verifyPassword(dto.password, user.passwordHash))) {
+    const valid = await this.verifyPassword(dto.password, user?.passwordHash ?? DUMMY_PASSWORD_HASH);
+    if (!user || !valid) {
       throw new UnauthorizedException('Неверный логин или пароль');
     }
 
@@ -112,45 +115,59 @@ export class AuthService {
       throw new ForbiddenException('Учётная запись заблокирована');
     }
 
-    const payload: JwtPayload = {
-      sub: user.id,
-      username: user.username,
-      role: user.role,
-    };
+    const sessionId = randomUUID();
+    const expiresAt = new Date(Date.now() + AUTH_TOKEN_TTL_SECONDS * 1000);
+    const activeUser = await this.prisma.$transaction(async (tx) => {
+      // Serialize issuance with password/status changes and their revocation trigger.
+      const [current] = await tx.$queryRaw<Array<{ status: string; passwordHash: string }>>`
+        SELECT "status", "passwordHash" FROM ${this.prisma.authTable('User')} WHERE "id" = ${user.id} FOR SHARE`;
+      if (current?.status !== 'ACTIVE' || current.passwordHash !== user.passwordHash) {
+        throw new UnauthorizedException('Повторите вход');
+      }
+      await tx.authSession.create({ data: { id: sessionId, userId: user.id, expiresAt } });
+      return tx.user.findUniqueOrThrow({ where: { id: user.id }, select: safeUserSelect });
+    });
 
+    const payload: JwtPayload = { sub: activeUser.id, sid: sessionId };
     const accessToken = await this.jwtService.signAsync(payload, {
       expiresIn: AUTH_TOKEN_TTL_SECONDS,
     });
 
-    return {
-      accessToken,
-      user: await this.findActiveUserById(user.id),
-    };
+    return { accessToken, user: activeUser };
   }
 
-  async getUserFromToken(token: string): Promise<AuthUser> {
-    let payload: JwtPayload;
-
+  private async verifySessionToken(token: string): Promise<JwtPayload> {
     try {
-      payload = await this.jwtService.verifyAsync<JwtPayload>(token);
+      const payload = await this.jwtService.verifyAsync<JwtPayload>(token);
+      if (typeof payload.sub !== 'string' || typeof payload.sid !== 'string') {
+        throw new Error('Unsupported session');
+      }
+      return payload;
     } catch {
       throw new UnauthorizedException('Сессия недействительна или истекла');
     }
-
-    return this.findActiveUserById(payload.sub);
   }
 
-  async findActiveUserById(id: string): Promise<AuthUser> {
-    const user = await this.prisma.user.findUnique({
-      where: { id },
+  async getUserFromToken(token: string): Promise<AuthUser> {
+    const { sub, sid } = await this.verifySessionToken(token);
+    const user = await this.prisma.user.findFirst({
+      where: {
+        id: sub,
+        status: 'ACTIVE',
+        authSessions: { some: { id: sid, expiresAt: { gt: new Date() } } },
+      },
       select: safeUserSelect,
     });
-
-    if (!user || user.status !== 'ACTIVE') {
-      throw new UnauthorizedException('Учётная запись недоступна');
+    if (!user) {
+      throw new UnauthorizedException('Сессия недействительна или истекла');
     }
-
     return user;
+  }
+
+  async logout(token: string): Promise<void> {
+    const payload = await this.verifySessionToken(token).catch(() => null);
+    if (!payload) return;
+    await this.prisma.authSession.deleteMany({ where: { id: payload.sid, userId: payload.sub } });
   }
 
   private async hashPassword(password: string) {

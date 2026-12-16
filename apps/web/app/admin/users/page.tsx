@@ -192,19 +192,18 @@ function AdminUsersContent() {
 
   async function updateUser(
     user: AdminUser,
-    action: 'activate' | 'block' | 'role',
+    action: 'activate' | 'block' | 'unblock' | 'role',
     role?: UserRole,
   ) {
     if (busyId || refreshing) return;
 
-    const description =
-      action === 'activate'
-        ? `Активировать ${user.fullName}?`
-        : action === 'block'
-          ? `Заблокировать ${user.fullName}?`
-          : `Изменить роль ${user.fullName} на ${
-              role ? roleLabels[role] : ''
-            }?`;
+    const name = user.fullName;
+    const description = {
+      activate: `Активировать ${name}?`,
+      block: `Заблокировать ${name}?`,
+      unblock: `Разблокировать ${name}? Пользователю нужно будет войти заново.`,
+      role: `Изменить роль ${name} на ${role ? roleLabels[role] : ''}?`,
+    }[action];
 
     if (!window.confirm(description)) return;
 
@@ -480,6 +479,17 @@ function AdminUsersContent() {
                           className="rounded-xl bg-blue-600 px-4 py-2 font-medium text-white disabled:opacity-50"
                         >
                           Активировать
+                        </button>
+                      )}
+
+                      {user.status === 'BLOCKED' && (
+                        <button
+                          type="button"
+                          disabled={disabled}
+                          onClick={() => void updateUser(user, 'unblock')}
+                          className="rounded-xl bg-blue-600 px-4 py-2 font-medium text-white disabled:opacity-50"
+                        >
+                          Разблокировать
                         </button>
                       )}
 

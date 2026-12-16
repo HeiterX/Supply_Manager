@@ -486,6 +486,7 @@ model User {
 
   // Храним только хеш пароля, никогда не сам пароль
   passwordHash String
+  authSessions AuthSession[]
 
   role   UserRole   @default(EMPLOYEE)
   status UserStatus @default(PENDING)
@@ -962,4 +963,23 @@ model NextActionMutation {
   createdAt DateTime @default(now())
 
   @@unique([actionId, key])
+}
+
+
+model AuthSession {
+  id        String   @id
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime @db.Timestamptz(3)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model AuthLoginWindow {
+  key       String   @id
+  attempts  Int
+  expiresAt DateTime @db.Timestamptz(3)
+
+  @@index([expiresAt])
 }

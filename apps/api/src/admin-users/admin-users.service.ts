@@ -198,6 +198,24 @@ export class AdminUsersService {
     }
   }
 
+  async unblock(userId: string, actorId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const result = await tx.user.updateMany({
+        where: { id: userId, status: 'BLOCKED' },
+        data: { status: 'ACTIVE' },
+      });
+      if (result.count !== 1) {
+        const exists = await tx.user.findUnique({ where: { id: userId }, select: { id: true } });
+        if (!exists) throw new NotFoundException('Пользователь не найден');
+        throw new ConflictException('Разблокировать можно только заблокированного пользователя');
+      }
+      await tx.securityAuditEvent.create({
+        data: { actorId, targetUserId: userId, action: 'USER_UNBLOCKED' },
+      });
+      return tx.user.findUniqueOrThrow({ where: { id: userId }, select: adminUserSelect });
+    });
+  }
+
   async changeRole(
     userId: string,
     actorId: string,

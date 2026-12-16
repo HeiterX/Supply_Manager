@@ -302,6 +302,9 @@ describe('Telegram integration (isolated PostgreSQL, mocked Bot API)', () => {
       where: { id: employee.userId },
       data: { status: 'ACTIVE', role: 'PROCUREMENT' },
     });
+    await employee.client.get('/api/v1/telegram/settings').expect(401);
+    await employee.signInAgain();
+    await employee.client.get('/api/v1/telegram/settings').expect(200);
     const task = await prisma.task.create({
       data: { title: 'Telegram task', nextAction: 'Review' },
     });
