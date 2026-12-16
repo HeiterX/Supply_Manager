@@ -163,4 +163,71 @@ describe('CORE-09: owned actions, optimistic updates, schedules and notification
     const all = await admin.client.get(api + '?scope=all').expect(200);
     expect(all.body.items.some((a: { id: string }) => a.id === actionId)).toBe(true);
   });
+
+  it('does not let 55 ineligible assignees starve the next eligible reminder', async () => {
+    const blocked = await createAuthenticatedAgent(app, prisma, 'PROCUREMENT');
+    try {
+      await prisma.user.update({ where: { id: blocked.userId }, data: { status: 'BLOCKED' } });
+      const staleTasks = Array.from({ length: 55 }, () => ({ id: randomUUID(), title: 'CORE09 inactive owner' }));
+      tasks.push(...staleTasks.map(({ id }) => id));
+      await prisma.task.createMany({ data: staleTasks });
+      await prisma.nextAction.createMany({
+        data: staleTasks.map(task => ({
+          taskId: task.id, title: 'Skipped reminder', assigneeId: blocked.userId,
+          reminderAt: new Date('2023-01-01T10:00:00Z'),
+        })),
+      });
+      const { actionId } = await fixture();
+      await owner.client.patch(api + '/' + actionId)
+        .set('If-Match', '"1"').set('Idempotency-Key', randomUUID())
+        .send({ reminderAt: '2023-01-02T10:00:00Z' }).expect(200);
+      const tick = new Date('2023-01-03T10:00:00Z');
+      await Promise.all([service.dispatchDue(tick), service.dispatchDue(tick)]);
+      expect(await prisma.nextActionNotification.count({
+        where: { actionId, userId: owner.userId, type: 'ACTION_DUE' },
+      })).toBe(1);
+      expect(await prisma.nextActionNotification.count({ where: { userId: blocked.userId } })).toBe(0);
+    } finally {
+      await prisma.task.deleteMany({ where: { id: { in: tasks }, title: 'CORE09 inactive owner' } });
+      await prisma.user.delete({ where: { id: blocked.userId } });
+    }
+  });
+
+  it('ignores a superseded reminder and keeps read state across independent sessions', async () => {
+    const { actionId } = await fixture();
+    const update = (version: number, reminderAt: string) => owner.client.patch(api + '/' + actionId)
+      .set('If-Match', '"' + version + '"').set('Idempotency-Key', randomUUID())
+      .send({ reminderAt }).expect(200);
+    await update(1, '2024-01-02T10:00:00Z');
+    await update(2, '2024-01-04T10:00:00Z');
+    const due = { actionId, type: 'ACTION_DUE', userId: owner.userId };
+    await service.dispatchDue(new Date('2024-01-03T10:00:00Z'));
+    expect(await prisma.nextActionNotification.count({ where: due })).toBe(0);
+    await service.dispatchDue(new Date('2024-01-05T10:00:00Z'));
+    const record = await prisma.nextActionNotification.findFirstOrThrow({ where: due });
+    expect(await prisma.nextActionNotification.count({ where: due })).toBe(1);
+
+    const otherSession = request.agent(app.getHttpServer());
+    const { username } = await prisma.user.findUniqueOrThrow({ where: { id: owner.userId }, select: { username: true } });
+    await otherSession.post('/api/v1/auth/login')
+      .send({ username, password: 'Strong-Test-Password-2026' }).expect(200);
+    await owner.client.patch('/api/v1/notifications/' + record.id + '/read').expect(200);
+    const response = await otherSession.get('/api/v1/notifications?filter=read&limit=100').expect(200);
+    expect(response.body.items.find((item: { id: string }) => item.id === record.id)).toMatchObject({
+      readAt: expect.any(String),
+    });
+  });
+
+  it('does not invent an assignee when the admin edits a legacy unassigned action', async () => {
+    const { taskId, actionId } = await fixture();
+    await prisma.nextAction.update({ where: { id: actionId }, data: { assigneeId: null } });
+    const updated = await admin.client.patch(api + '/' + actionId)
+      .set('If-Match', '"1"').set('Idempotency-Key', randomUUID())
+      .send({ title: 'Уточнить состав заказа' }).expect(200);
+    expect(updated.body.assignee).toBeNull();
+    const queue = await owner.client.get(api + '?scope=unassigned').expect(200);
+    expect(queue.body.items).toEqual(expect.arrayContaining([expect.objectContaining({ id: actionId })]));
+    const work = await owner.client.get(api + '/by-task/' + taskId).expect(200);
+    expect(work.body.action.assignee).toBeNull();
+  });
 });
