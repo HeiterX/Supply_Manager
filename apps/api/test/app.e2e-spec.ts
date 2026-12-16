@@ -3,14 +3,14 @@ import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import request from 'supertest';
 import cookieParser from 'cookie-parser';
-import { App } from 'supertest/types';
+import type { Server } from 'node:http';
 
 import { AppModule } from './../src/app.module.js';
 import { PrismaService } from './../src/prisma/prisma.service.js';
 import { createAuthenticatedAgent } from './authenticated-agent.helper.js';
 
 describe('Purchase flow (e2e)', () => {
-  let app: INestApplication<App>;
+  let app: INestApplication<Server>;
   let prisma: PrismaService;
   let client: ReturnType<typeof request.agent>;
   let authUserId = '';

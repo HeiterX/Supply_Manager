@@ -32,7 +32,7 @@ describe('Telegram integration (isolated PostgreSQL, mocked Bot API)', () => {
   const createdTasks: string[] = [];
   const createdRequests: string[] = [];
   const token = (url: string) => new URL(url).searchParams.get('start')!;
-  const webhook = (body: unknown) =>
+  const webhook = (body: Record<string, unknown>) =>
     request(app.getHttpServer())
       .post('/api/v1/telegram/webhook')
       .set('X-Telegram-Bot-Api-Secret-Token', secret)
